@@ -31,7 +31,7 @@ struct DevTensor {
 };
 
 /// The most second cards whose expert tiers a start uses (gpu-mode peer takes no more cards than the main card and these).
-constexpr int kMaxSecondCards = 3;
+constexpr int kMaxSecondCards = 4;   // argus 2026-12-08: five cards (main + four peers), as deepseek41 (c55fcc59 on 0.6.0); core::ExpertTier loops over its peers
 constexpr int kMaxWindow = 8;   // rows of a session's own decode window, and of a product's tile
 constexpr int kBatchRows = 64;  // rows of a batch window: the slots' windows side by side, one slot's at least a row
 constexpr int kMaxChunk = 32768;   // rows a prompt chunk may carry (the residual streams and the experts' pairs)
