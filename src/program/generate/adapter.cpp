@@ -459,6 +459,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         lreq.profile_dir = basalt::platform::install_root() + "/data/profiles";
         lreq.draft_experts = o.draft_experts;
         lreq.fetch_scratch = o.fetch_scratch;
+        lreq.draft_head_exact = o.draft_head_exact;
         lreq.bus_share_max = o.bus_share_max;
         lreq.diag_tier_frozen = o.diag_tier_frozen;
         lreq.kv = o.kv;

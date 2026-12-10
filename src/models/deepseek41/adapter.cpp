@@ -97,6 +97,15 @@ public:
             if (v != "off" && v != "auto" && (v.empty() || v.find_first_not_of("0123456789") != std::string::npos)) o.fetch_scratch = -2;
         }
         else if (a == "--bus-share-max") o.bus_share_max = (float) std::atof(args.next("--bus-share-max"));
+        else if (a == "--draft-head") {
+            const std::string v = args.next("--draft-head");
+            if (v != "auto" && v != "exact") {
+                basalt::log::error("basalt deepseek41", "--draft-head %s: auto (the default) or exact", v.c_str());
+                code = 2;
+                return true;
+            }
+            o.draft_head_exact = v == "exact";
+        }
         else if (a == "--diag-drafter-gpu") o.drafter_device = std::atoi(args.next("--diag-drafter-gpu"));
         else if (a == "--diag-teacher") o.diag_teacher = true;
         else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");

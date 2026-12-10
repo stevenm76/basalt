@@ -146,6 +146,8 @@ void usage() {
                  "  --fetch-scratch N|off|auto  DeepSeek: expert blobs per bank of the PCIe fetch scratch, where a cold miss\n"
                  "                       is copied for one window instead of claiming a VRAM slot (auto: ~80 MiB a bank, the\n"
                  "                       default; off: misses claim slots or go to the CPU, as before 0.7.2)\n"
+                 "  --draft-head auto|exact  DeepSeek: the drafter's output head. auto: the two-stage proxy (q6k_vhead) where\n"
+                 "                       it has one; exact: native_mmvq, as before 0.7.2 (faster on a small drafter card)\n"
                  "  --bus-share-max F    DeepSeek: the most of a window's expert misses the adaptive split sends over PCIe\n"
                  "                       instead of the CPU (0.15 to 1; default 0.85)\n"
                  "  --relaxed-drafting [P]  sampled requests keep a draft the target gives probability >= P even when\n"

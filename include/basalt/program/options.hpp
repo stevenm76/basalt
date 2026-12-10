@@ -128,6 +128,7 @@ struct CommonOptions {
     std::string spec_oracle;
     int draft_experts = 32;            ///< --draft-experts N: the drafter's routed experts each stage keeps (0: all)
     int fetch_scratch = -1;            ///< --fetch-scratch N|off: blobs per bank of the PCIe fetch scratch (-1: the model's)
+    bool draft_head_exact = false;     ///< --draft-head exact: the drafter scores with the exact head, not the proxy (q6k_vhead)
     float bus_share_max = 0.0f;        ///< --bus-share-max F: the most of a window's misses the bus takes (0: the default)
     int drafter_device = -1;           ///< --diag-drafter-gpu N: the CUDA device it runs on (-1: the main card)
     bool diag_teacher = false;         ///< --diag-teacher: --spec-oracle's tokens go on whatever the picks
