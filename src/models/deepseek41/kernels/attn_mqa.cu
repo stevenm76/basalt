@@ -21,6 +21,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+#include <cstdlib>
 #include "basalt/models/deepseek41/attn.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
 #include "basalt/kernels/mqa_chunk.cuh"
@@ -146,6 +147,38 @@ struct RowF16 {
         const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&v));
         k[0] = f.x; k[1] = f.y;
     }
+};
+// argus diag (BASALT_DIAG_MQA_LEGACY=1): the 0.7.1 FP8 window / FP4 compressed row readers, so a decode can run the
+// pre-d3b5198ac scalar partial kernel instead of the Split-K tensor-core one (A/B of the 0.7.2 deepseek41 decode regression)
+struct RowFp8 {
+    using Raw4 = uint2;
+    using Raw2 = uint32_t;
+    using Scales = NoScales;
+    static constexpr int kRowBytes = kWinRowBytes;
+    static __device__ __forceinline__ Scales scales(const uint8_t*) { return {}; }
+    static __device__ __forceinline__ Raw4 load4(const uint8_t* r, int i) {
+        return make_uint2(reinterpret_cast<const uint32_t*>(r)[i], r[kLatent + i / 8]);
+    }
+    static __device__ __forceinline__ Raw2 load2(const uint8_t* r, int i) {
+        return (uint32_t) reinterpret_cast<const uint16_t*>(r)[i] | ((uint32_t) r[kLatent + i / 16] << 16);
+    }
+    static __device__ __forceinline__ void cvt4(const Raw4& v, const Scales&, int, float k[4]) { rows::fp8_values<4>(v.x, v.y, k); }
+    static __device__ __forceinline__ void cvt2(const Raw2& v, float k[2]) { rows::fp8_values<2>(v & 0xffffu, v >> 16, k); }
+};
+struct RowFp4 {
+    using Raw4 = uint32_t;
+    using Raw2 = uint32_t;
+    using Scales = NoScales;
+    static constexpr int kRowBytes = kCompRowBytes;
+    static __device__ __forceinline__ Scales scales(const uint8_t*) { return {}; }
+    static __device__ __forceinline__ Raw4 load4(const uint8_t* r, int i) {
+        return (uint32_t) reinterpret_cast<const uint16_t*>(r)[i] | ((uint32_t) r[kLatent / 2 + i / 4] << 16);
+    }
+    static __device__ __forceinline__ Raw2 load2(const uint8_t* r, int i) {
+        return (uint32_t) r[i] | ((uint32_t) r[kLatent / 2 + i / 8] << 8);
+    }
+    static __device__ __forceinline__ void cvt4(const Raw4& v, const Scales&, int, float k[4]) { rows::fp4_values<4>(v & 0xffffu, v >> 16, k); }
+    static __device__ __forceinline__ void cvt2(const Raw2& v, float k[2]) { rows::fp4_values<2>(v & 0xffu, v >> 8, k); }
 };
 // ---- Split-K FP16 Tensor Core chunk (16 heads x 64 keys in 4x16 sub-chunks) ----
 using mqa_tc::e4m3x2_to_h2;
@@ -650,7 +683,10 @@ void sparse_mqa(const MqaArgs& a, float* workspace, void* stream) {
     // window and compressed chunks share one launch
     const LatentType w = a.win_type,
                      c = sparse ? a.comp_type : w == LatentType::Fp8 ? LatentType::Fp4 : w == LatentType::F16 ? LatentType::F16 : LatentType::F32;
-    if (w == LatentType::Fp8 && c == LatentType::Fp4) {
+    static const bool legacy = [] { const char* e = std::getenv("BASALT_DIAG_MQA_LEGACY"); return e && *e == '1'; }();
+    if (w == LatentType::Fp8 && c == LatentType::Fp4 && legacy) {
+        launch_partial<RowFp8, RowFp4>(a, nw, n_chunks, o_part, ml, s);
+    } else if (w == LatentType::Fp8 && c == LatentType::Fp4) {
         mqa_tc_partial_kernel<true><<<dim3(n_chunks, kAttnHeads / kTcHeads, a.n_tokens), kBlockThreads, 0, s>>>(
             a, nw, n_chunks, o_part, ml);
         check_launch("mqa_tc_partial");
@@ -687,7 +723,10 @@ void sparse_mqa_batch(const MqaBatchArgs& a, int ws_cap, float* workspace, void*
         const int tr = std::min(ws_cap, a.n_rows - r0);
         float* o_part = workspace;
         float* ml = workspace + (size_t) tr * kAttnHeads * n_chunks * kAttnHeadDim;
-        if (w == LatentType::Fp8 && c == LatentType::Fp4) {
+        static const bool legacy = [] { const char* e = std::getenv("BASALT_DIAG_MQA_LEGACY"); return e && *e == '1'; }();
+        if (w == LatentType::Fp8 && c == LatentType::Fp4 && legacy) {
+            launch_partial_batch<RowFp8, RowFp4>(a, r0, tr, nw, n_chunks, o_part, ml, s);
+        } else if (w == LatentType::Fp8 && c == LatentType::Fp4) {
             mqa_tc_partial_batch_kernel<true><<<dim3(n_chunks, kAttnHeads / kTcHeads, tr), kBlockThreads, 0, s>>>(
                 a, r0, nw, n_chunks, o_part, ml);
             check_launch("mqa_tc_partial_batch");

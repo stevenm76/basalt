@@ -20,6 +20,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+#include <cstdlib>
 #include "basalt/kernels/mhc.hpp"
 
 #include <cuda_runtime.h>
@@ -498,14 +499,21 @@ void hc_mixes(const float* x, const float* hc_fn, const float* hc_scale, const f
     const int flat = kHcMult * a.n_embd;
     if (flat % (kHcSplits * 4) || a.sinkhorn_iters < 1) throw std::invalid_argument("hc_mixes: geometry");
     cudaStream_t st = (cudaStream_t) stream;
+    // argus diag (BASALT_DIAG_HC_LEGACY=1): the pre-e0fd9682c decode-width partials (hc_partial_kernel for 2..12 tokens and
+    // for a token block's tail), for the A/B of the 0.7.2 deepseek41 decode regression
+    static const bool legacy = [] { const char* e = std::getenv("BASALT_DIAG_HC_LEGACY"); return e && *e == '1'; }();
     if (n_tokens >= kHcTokMin && flat / kHcSplits / 4 <= kHcMaxV * kThreads) {
         const int full = n_tokens / kHcTok, rem = n_tokens - full * kHcTok;   // whole blocks, then the tail
         hc_partial_tok_kernel<<<dim3(kHcSplits, full), kThreads, 0, st>>>(x, hc_fn, flat, workspace);
-        if (rem)
+        if (rem && legacy)
+            hc_partial_kernel<<<dim3(kHcSplits, kHcCoef, rem), kThreads, 0, st>>>(
+                x + (size_t) full * kHcTok * flat, hc_fn, flat,
+                workspace + (size_t) full * kHcTok * kHcSplits * kSlots);
+        else if (rem)
             hc_partial_decode_1mix_kernel<<<dim3(kHcSplits, kHcCoef), kThreads, 0, st>>>(
                 x + (size_t) full * kHcTok * flat, hc_fn, flat, rem,
                 workspace + (size_t) full * kHcTok * kHcSplits * kSlots);
-    } else if (n_tokens >= 2 && flat / kHcSplits / 4 <= kHcMaxV * kThreads) {
+    } else if (n_tokens >= 2 && !legacy && flat / kHcSplits / 4 <= kHcMaxV * kThreads) {
         if (n_tokens <= kHcDec1MaxT) {
             hc_partial_decode_1mix_kernel<<<dim3(kHcSplits, kHcCoef), kThreads, 0, st>>>(x, hc_fn, flat, n_tokens,
                                                                                          workspace);
