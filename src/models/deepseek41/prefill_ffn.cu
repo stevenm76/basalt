@@ -51,6 +51,15 @@ __global__ void k_gather_f32_to_f16(const float* __restrict__ x, const int32_t* 
     dst[i] = __half_as_ushort(__float2half_rn(x[(size_t) tok[r] * (size_t) n + (size_t) c]));
 }
 
+__global__ void k_gather_f32_rows(const float4* __restrict__ x, const int32_t* __restrict__ tok, float4* __restrict__ dst,
+                                  int64_t total, int n4) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= total) return;
+    const int64_t r = i / n4;
+    const int c = (int) (i - r * n4);
+    dst[i] = x[(size_t) tok[r] * (size_t) n4 + (size_t) c];
+}
+
 __global__ void k_swiglu_interleaved_clamped_f16(const float* __restrict__ gu, uint16_t* __restrict__ h, int64_t n,
                                                  float limit) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
@@ -70,6 +79,14 @@ void weighted_sum_tokens(const float* rows, const int32_t* map, const float* w, 
                          void* stream) {
     if (n_tokens <= 0) return;
     k_wsum_tokens<<<dim3((n + 255) / 256, n_tokens), 256, 0, (cudaStream_t) stream>>>(rows, map, w, n_rows, n, out);
+}
+
+void gather_f32_rows(const float* x, const int32_t* tok, float* dst, int64_t rows, int n, void* stream) {
+    const int n4 = n / 4;   // n_embd is a multiple of 4 and both buffers are cudaMalloc-aligned
+    const int64_t total = rows * n4;
+    if (total <= 0) return;
+    k_gather_f32_rows<<<(unsigned) ((total + 255) / 256), 256, 0, (cudaStream_t) stream>>>((const float4*) x, tok, (float4*) dst,
+                                                                                         total, n4);
 }
 
 void gather_f32_to_f16(const float* x, const int32_t* tok, uint16_t* dst, int64_t rows, int n, void* stream) {
