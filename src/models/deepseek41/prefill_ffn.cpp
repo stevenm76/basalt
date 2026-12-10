@@ -590,6 +590,13 @@ private:
                 const int64_t c = (int64_t) by[(size_t) e].size();
                 if (c == 0) continue;
                 const core::ExpertTier::Source src = tier_->locate(tl, e);
+                // the share runs the fused kernel only: an expert with more rows than the main card's fused threshold is
+                // faster as the main card's FP16 dequant + GEMM (stqsh-b1: every expert shared lost 14-35% from ~6K up)
+                if (c > kStqFusedRows) {
+                    main_rows += c;
+                    if (!src.dev) main_bytes += (double) el.blob_size(e);
+                    continue;
+                }
                 if (src.peer) {
                     on_share.push_back(e);
                     peer_rows += c;
