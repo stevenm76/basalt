@@ -859,6 +859,10 @@ private:
                     int64_t at, int64_t& end, int32_t* map_h, void* stream, std::string& err) {
         const int K = g_.n_used;
         const int tl = il - tier_lo_;   // the card's tier knows its layers from 0
+        if (layer_is_exl3(m_.pack().experts[(size_t) il])) {
+            err = "deepseek41: an EXL3/STQ layer reached the native second-card prompt share";
+            return false;
+        }
         prefill::PeerShare* sh = active_share(tl);
         if (!sh) {
             err = "deepseek41: missing peer share";
@@ -886,6 +890,9 @@ private:
 
     // The second card's experts of layer `il` in a long chunk start their staging before its routing.
     void prepare_peer(int il) {
+        // argus/v0.7.2-stq-peer: an EXL3/STQ layer's prompt runs in routed_stq on the main card (a second card's home comes
+        // card to card); the share's staging speaks the native layout only
+        if (layer_is_exl3(m_.pack().experts[(size_t) il])) return;
         const int tl = il - tier_lo_;   // the tier's and this card's own layer index
         prefill::PeerShare* sh = active_share(tl);
         if (!sh) return;
@@ -1046,6 +1053,7 @@ private:
         on_peer_.assign((size_t) nl, std::vector<uint8_t>((size_t) NE, 0));
         if (!has_share()) return;
         for (int l = 0; l < run_layers_; ++l) {
+            if (layer_is_exl3(m_.pack().experts[(size_t) (tier_lo_ + l)])) continue;   // argus/v0.7.2-stq-peer: routed_stq, no share
             const int64_t each = (int64_t) layer_tokens_[(size_t) l] * K / NE;
             std::vector<int> ram;
             int64_t main_rows = 0, peer_rows = 0;
