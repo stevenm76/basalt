@@ -72,6 +72,7 @@ struct ExpertTierSpec {
     int diag_tier_ram = -1, diag_tier_vram = -1;   ///< fixed experts per layer (-1: sized from free memory)
     bool diag_tier_frozen = false;
     int vram_reserve_mib = 0, peer_reserve_mib = 600;
+    bool peer_v8 = false;   ///< argus/v0.7.2-stq-peer: the model runs EXL3/STQ experts on a second card (launch_v8)
     int expert_cache = 0;
     uint64_t resident_budget = 0;
     int pool_workers = 0;

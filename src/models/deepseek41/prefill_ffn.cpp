@@ -729,6 +729,11 @@ private:
                 cudaStreamWaitEvent(copy_, B.done, 0);
                 if (src.pinned) {
                     cudaMemcpyAsync(B.blobs, src.pinned, (size_t) ebytes, cudaMemcpyHostToDevice, copy_);
+                } else if (src.peer && tier_ && tier_->peer_for(tl)) {
+                    // argus/v0.7.2-stq-peer: a second card's home with no RAM place comes card to card, not from the file
+                    int self = 0;
+                    cudaGetDevice(&self);
+                    cudaMemcpyPeerAsync(B.blobs, self, src.peer, tier_->peer_for(tl)->device(), (size_t) ebytes, copy_);
                 } else {
                     cudaEventSynchronize(B.copied);
                     const uint64_t off = m_.pack().experts_range.offset + el.blob_offset(e);
