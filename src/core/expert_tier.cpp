@@ -756,7 +756,8 @@ bool ExpertTier::attach(std::string& err) {
 // rather than activating a tiny bank that would starve wide-window fetches.
 void ExpertTier::open_fetch_scratch(bool after_reclaim) {
     if (s_.fetch_scratch <= 0 && !after_reclaim && fetch_scratch_max_blob_ > 0)
-        basalt::log::info(s_.area.c_str(), "fetch scratch: off (misses claim slots or go to the CPU)");
+        basalt::log::info(s_.area.c_str(), "fetch scratch: off (misses claim slots or go to the CPU); bus share cap %.2f",
+                          (double) bus_max());
     if (s_.fetch_scratch <= 0 || fetch_scratch_max_blob_ == 0 || fetch_scratch_ != nullptr) return;
     uint64_t free_b = 0, total_b = 0;
     std::string why;
@@ -792,8 +793,8 @@ void ExpertTier::open_fetch_scratch(bool after_reclaim) {
         if (cudaEventCreateWithFlags(&fetch_done_ev_[i], cudaEventDisableTiming) != cudaSuccess) ev_ok = false;
     if (ev_ok && cudaMalloc(&fetch_scratch_, total_alloc) == cudaSuccess) {
         if (!after_reclaim)
-            basalt::log::info(s_.area.c_str(), "fetch scratch: %d bank%s of %.1f MiB (%d blobs asked)", banks, banks == 1 ? "" : "s",
-                              (double) bank_bytes / (1 << 20), s_.fetch_scratch);
+            basalt::log::info(s_.area.c_str(), "fetch scratch: %d bank%s of %.1f MiB (%d blobs asked); bus share cap %.2f", banks,
+                              banks == 1 ? "" : "s", (double) bank_bytes / (1 << 20), s_.fetch_scratch, (double) bus_max());
         fetch_scratch_banks_ = banks;
         fetch_scratch_bank_bytes_ = bank_bytes;
         fetch_scratch_bank_ = 0;
