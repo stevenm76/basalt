@@ -118,6 +118,8 @@ struct ExpertTierSpec {
     /// misses that satisfy admit_uses/admit_margin claim a permanent slot, while cold misses stage into scratch
     /// without evicting hot resident experts. Callers must call release_fetch(main) after consuming fetched experts.
     int fetch_scratch = 0;
+    /// The most of a window's misses the adaptive split may hand to the PCIe bus (0: core::policy::kBusShareMax).
+    float bus_share_max = 0.0f;
     /// The prompt path's host buffers, which are allocated before the RAM tier is sized beside them. Each is optional.
     struct Host {
         std::function<bool(std::string&)> open;                 ///< before the RAM tier is sized
@@ -552,6 +554,7 @@ private:
     uint64_t fetch_scratch_max_blob_ = 0;   ///< largest aligned layer blob_bytes (for attach() sizing)
     int fetch_scratch_banks_ = 0;           ///< 0 (off), 1 (single-buffered), or 2 (double-buffered)
     int fetch_scratch_bank_ = 0;            ///< active bank for current fetch() -> release_fetch()
+    float bus_max() const { return s_.bus_share_max > 0.0f ? s_.bus_share_max : core::policy::kBusShareMax; }
     bool fetch_scratch_used_ = false;
     bool fetch_scratch_released_[2] = {false, false};
     cudaEvent_t gap_ev_ = nullptr;          ///< the main stream's point the pumped pieces start behind

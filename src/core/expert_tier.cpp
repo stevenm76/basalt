@@ -752,6 +752,8 @@ bool ExpertTier::attach(std::string& err) {
 // Double-buffered (2 banks + 2 events) when each bank can hold at least 4 max-size blobs; falls back to 1 bank (or off)
 // rather than activating a tiny bank that would starve wide-window fetches.
 void ExpertTier::open_fetch_scratch(bool after_reclaim) {
+    if (s_.fetch_scratch <= 0 && !after_reclaim && fetch_scratch_max_blob_ > 0)
+        basalt::log::info(s_.area.c_str(), "fetch scratch: off (misses claim slots or go to the CPU)");
     if (s_.fetch_scratch <= 0 || fetch_scratch_max_blob_ == 0 || fetch_scratch_ != nullptr) return;
     uint64_t free_b = 0, total_b = 0;
     std::string why;
@@ -786,6 +788,9 @@ void ExpertTier::open_fetch_scratch(bool after_reclaim) {
     for (int i = 0; i < banks; ++i)
         if (cudaEventCreateWithFlags(&fetch_done_ev_[i], cudaEventDisableTiming) != cudaSuccess) ev_ok = false;
     if (ev_ok && cudaMalloc(&fetch_scratch_, total_alloc) == cudaSuccess) {
+        if (!after_reclaim)
+            basalt::log::info(s_.area.c_str(), "fetch scratch: %d bank%s of %.1f MiB (%d blobs asked)", banks, banks == 1 ? "" : "s",
+                              (double) bank_bytes / (1 << 20), s_.fetch_scratch);
         fetch_scratch_banks_ = banks;
         fetch_scratch_bank_bytes_ = bank_bytes;
         fetch_scratch_bank_ = 0;
@@ -1453,7 +1458,7 @@ void ExpertTier::finish_cpu() {
         const bool bus_busy = (q == cudaErrorNotReady) || peer_busy;
         const int reg = core::policy::bus_regime(window_tokens_.load(std::memory_order_relaxed));
         const float cur = bus_share_[reg].load(std::memory_order_relaxed);
-        bus_share_[reg].store(core::policy::update_bus_share(cur, bus_busy), std::memory_order_relaxed);
+        bus_share_[reg].store(core::policy::update_bus_share(cur, bus_busy, bus_max()), std::memory_order_relaxed);
     }
 }
 
@@ -1727,7 +1732,7 @@ int ExpertTier::fetch_impl(int layer, Lookup& lk, const Use* use, const int* sta
     // fetch_scratch only as overflow when claim() returns < 0; wide speculative bursts (T >= 4: struct) gate
     // permanent admission behind earns_slot() so burst misses stream through scratch without thrashing warm LRU.
     const bool protect_lru = s_.admit_uses > 0 || win_tok >= 4;
-    int left = core::policy::adaptive_bus_count(np, nf, bus_share_[regime].load(std::memory_order_relaxed));
+    int left = core::policy::adaptive_bus_count(np, nf, bus_share_[regime].load(std::memory_order_relaxed), bus_max());
     // A second card fetches a link-weighted share of the bus's misses over its own link into a scratch slot and computes
     // them there (half on symmetric links; proportionally less/more on asymmetric PCIe topologies). Their main card slots
     // are claimed all the same (when they earn one), filled behind the window's work as a promotion is.

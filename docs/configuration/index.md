@@ -168,6 +168,8 @@ Unless `relaxed-drafting` is on, output is exactly plain decoding's.
 | `drafter` | engine | `dflash2`, `mtp` | `dflash2` on one card, `mtp` with several | A pack with both an MTP and a DFlash 2 block drafter (Qwen4-35B-A3B): which one drafts. `dflash2` does not run with a layer split. |
 | `draft-vocab` | engine | file or `none` | the shipped `data/draft-vocab/inkling2-dflash2.txt` | Inkling 2 Mini only. The token list the DFlash 2 drafter scores; `none` scores the whole vocabulary. |
 | `draft-experts` | engine | 32, 64, 96, 128, or 0 | 32 | DeepSeek only. Experts each drafter stage keeps (`0` = all 128). |
+| `fetch-scratch` | engine | `auto`, `off`, or 1 to 64 | `auto` (~80 MiB a bank, 6 to 12 blobs) | DeepSeek only. Expert blobs per bank of the PCIe fetch scratch: a cold RAM miss is copied for one window without evicting a VRAM slot, and windows of 4+ tokens admit a miss to a slot only when it earns one. `off`: every miss claims a slot or goes to the CPU (the behavior before 0.7.2). The engine log says what it took (`fetch scratch: ...`). |
+| `bus-share-max` | engine | 0.15 to 1 | 0.85 | DeepSeek only. The most of a window's expert misses the adaptive bus/CPU split sends over PCIe. |
 | `suffix-draft` | engine | tokens | 3 (`0` = the drafter only) | Flash-Next and Qwen3.8-27B. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens. |
 | `mtp-max-t` | engine | integer | 0 (= `spec`) | Flash-Next only. Caps the MTP's own windows. |
 | `mtp-window` | engine | cells | 32768 (`0` = all) | Qwen3.8-Flash-Next and Qwen4-35B-A3B. The MTP drafter attends to the last N cells. |

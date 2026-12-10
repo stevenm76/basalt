@@ -286,6 +286,8 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     for (const auto& tl : s.layers) max_layer_blob = std::max(max_layer_blob, tl.blob_bytes);
     if (max_layer_blob > 0)
         s.fetch_scratch = (int) std::clamp<uint64_t>((80ull << 20) / max_layer_blob, 6ull, 12ull);
+    if (req_ && req_->fetch_scratch >= 0) s.fetch_scratch = req_->fetch_scratch;   // --fetch-scratch N|off (0: as before 0.7.2)
+    if (req_ && req_->bus_share_max > 0.0f) s.bus_share_max = req_->bus_share_max;   // --bus-share-max F
     s.ring_pieces = prefillp::kRingPieces;
     s.share_max_tokens = prefillp::kMaxChunk;
     // the image encoder's cuBLAS handle takes host memory when created, so it opens before the RAM tier reads the free

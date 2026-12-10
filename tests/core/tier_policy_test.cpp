@@ -99,6 +99,20 @@ int main() {
     CHECK(adaptive_bus_count(1, 0, kBusShareMin) == 0);   // single miss stays on the CPU (matches bus_count)
     CHECK(adaptive_bus_count(6, 0, kBusShareMin) == 1);   // small-K T=1 window (e.g. deepseek41 K=6) still probes the bus at the floor
     CHECK(adaptive_bus_count(2, 0, kBusShareMin) == 1);
+    {   // --bus-share-max: a lower cap holds the share and the count there; the old 0.75 cap gives 0.75's counts
+        float up = kBusShareInit;
+        for (int i = 0; i < 1000; ++i) up = update_bus_share(up, false, 0.75f);
+        CHECK(up == 0.75f);
+        CHECK(update_bus_share(0.75f, false, 0.75f) == 0.75f);
+        CHECK(update_bus_share(kBusShareMin, true, 0.75f) == kBusShareMin);
+        for (int p = 0; p <= 12; ++p)
+            for (int f = 0; f <= 4; ++f) {
+                CHECK(adaptive_bus_count(p, f, 0.85f, 0.75f) == adaptive_bus_count(p, f, 0.75f));
+                CHECK(adaptive_bus_count(p, f, 0.5f, 0.75f) == adaptive_bus_count(p, f, 0.5f));   // under the cap: unchanged
+                CHECK(adaptive_bus_count(p, f, 1.0f, 1.0f) <= p);   // a cap of 1 never sends more than the pinned misses
+            }
+        CHECK(adaptive_bus_count(10, 0, 0.9f, 0.0f) == adaptive_bus_count(10, 0, kBusShareMin));   // a cap under the floor is the floor
+    }
     CHECK(adaptive_bus_count(10, 0, kBusShareMin) >= 1);  // the floor share still keeps a pinned miss on the bus
 
     // one fetch observation nudges one step toward the idle side and the share never leaves the band
