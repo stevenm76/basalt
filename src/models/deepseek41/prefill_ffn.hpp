@@ -39,6 +39,10 @@ void weighted_sum_tokens(const float* rows, const int32_t* map, const float* w, 
 /// dst[r][c] = fp16(x[tok[r]][c]) for r < rows, c < n (row-major FP16 bits for STQ/EXL3 prefill GEMM).
 void gather_f32_to_f16(const float* x, const int32_t* tok, uint16_t* dst, int64_t rows, int n, void* stream);
 
+/// dst[r][c] = x[tok[r]][c] for r < rows, c < n. `x` may sit on another card (peer access): a second card gathers the
+/// main card's activations for its STQ prompt products (argus/v0.7.2-stq-prompt-share).
+void gather_f32_rows(const float* x, const int32_t* tok, float* dst, int64_t rows, int n, void* stream);
+
 /// h[r][k] = fp16(silu(min(g, limit)) * clamp(u, -limit, limit)) over interleaved gu[r][2*k] = g, gu[r][2*k+1] = u
 /// (the layout exl3_dequant_gu_f16 produces). When limit <= 0, plain SwiGLU.
 void swiglu_interleaved_clamped_f16(const float* gu, uint16_t* h, int64_t rows, int n_ff, float limit, void* stream);

@@ -32,6 +32,8 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <unordered_map>
+#include <memory>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -574,9 +576,40 @@ private:
             kernels::NativeExpertLayout L{};
             core::ExpertTier::Source src{};
         };
+        // argus/v0.7.2-stq-prompt-share: the card that holds this layer's homes computes them, and the RAM experts it reads
+        // over its own link where that prices lower, beside the main card (PeerShare custom products).
+        prefill::PeerShare* sh = tier_ ? active_share(tl) : nullptr;
+        if (sh && !sh->custom()) sh = nullptr;
+        std::vector<int> on_share;
+        std::vector<uint8_t> shared((size_t) NE, 0);
+        if (sh) {
+            std::vector<int> ram;
+            int64_t main_rows = 0, peer_rows = 0;
+            double main_bytes = 0;
+            for (int e = 0; e < NE; ++e) {
+                const int64_t c = (int64_t) by[(size_t) e].size();
+                if (c == 0) continue;
+                const core::ExpertTier::Source src = tier_->locate(tl, e);
+                if (src.peer) {
+                    on_share.push_back(e);
+                    peer_rows += c;
+                } else if (src.pinned) {
+                    ram.push_back(e);
+                } else {
+                    main_rows += c;
+                    if (!src.dev) main_bytes += (double) el.blob_size(e);
+                }
+            }
+            std::reverse(ram.begin(), ram.end());   // the main card walks ids upward, the second card takes from the top
+            std::vector<int64_t> ram_rows;
+            for (int e : ram) ram_rows.push_back((int64_t) by[(size_t) e].size());
+            const int take = peer_count(tl, ram_rows, main_rows, main_bytes, peer_rows);
+            on_share.insert(on_share.end(), ram.begin(), ram.begin() + take);
+            for (int e : on_share) shared[(size_t) e] = 1;
+        }
         std::vector<ActiveExp> res_small, other;
         for (int e = 0; e < NE; ++e) {
-            if (by[(size_t) e].empty()) continue;
+            if (by[(size_t) e].empty() || shared[(size_t) e]) continue;
             ActiveExp ae;
             ae.e = e;
             ae.ne = (int64_t) by[(size_t) e].size();
@@ -605,10 +638,30 @@ private:
         };
         assign_rows(res_small);
         assign_rows(other);
-        if (tok_n > 0) {
-            cudaMemcpyAsync(tok_all_, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st);
-            cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st);
+        // the second card's rows follow the main card's
+        std::vector<std::vector<int32_t>> sh_tok(on_share.size());
+        std::vector<prefill::PeerShare::Expert> sh_ex;
+        for (size_t i = 0; i < on_share.size(); ++i) {
+            const int e = on_share[i];
+            const core::ExpertTier::Source src = tier_->locate(tl, e);
+            int32_t r = tok_n;
+            for (const auto& v : sh_tok) r += (int32_t) v.size();
+            for (int32_t p : by[(size_t) e]) {
+                map_h[(size_t) p] = r++;
+                sh_tok[i].push_back(p / K);
+            }
+            prefill::PeerShare::Expert x1;
+            x1.blob = src.peer ? src.peer : src.pinned;
+            x1.on_peer = src.peer != nullptr;
+            x1.tok = sh_tok[i].data();
+            x1.n = (int) sh_tok[i].size();
+            sh_ex.push_back(x1);
         }
+        if (tok_n > 0) cudaMemcpyAsync(tok_all_, tok_h, (size_t) tok_n * 4, cudaMemcpyHostToDevice, st);
+        if (tok_n > 0 || !sh_ex.empty()) cudaMemcpyAsync(map_, map_h, (size_t) T * K * 4, cudaMemcpyHostToDevice, st);
+        const bool sh_on = !sh_ex.empty();
+        if (sh_on && !sh->run(stq_share_layer(il, on_share), x, T, sh_ex, rows_ + (size_t) tok_n * (size_t) n, st, err))
+            return false;
         if (cublasSetStream(blas_, st) != CUBLAS_STATUS_SUCCESS) {
             err = "deepseek41: cublasSetStream failed in STQ prefill";
             return false;
@@ -792,6 +845,7 @@ private:
             }
             cudaEventRecord(dq_free_[d], st);
         }
+        if (sh_on && !sh->join(st, err)) return false;   // the second card's rows are in rows_
         cudaEventRecord(h_done_[buf], st);
         if (m_.cards() > 1 && il == tier_lo_ + run_layers_ - 1) {
             cudaStreamSynchronize(copy_);
@@ -849,6 +903,95 @@ private:
         sl.act = [n_ff, limit, el](const float* gu, float* h, const prefill::PeerShare::Launch& l, void* stream) {
             const ExpertTails tails = tails_of(el, l.stage + staged_stride(el) * (size_t) l.q0, l.bounds, l.n);
             swiglu_split_clamped(gu, h, l.rows, n_ff, limit, stream, &tails);
+        };
+        return sl;
+    }
+
+    // argus/v0.7.2-stq-prompt-share: an STQ/EXL3 layer for the second card's custom products. `experts` is the run's
+    // expert list (in order); each blob is copied at its own size into a staging slot of the layer's stride, and a launch's
+    // experts run in one exl3_expert_grouped_v8 over the rows it gathered from the main card's x.
+    prefill::PeerShare::Layer stq_share_layer(int il, const std::vector<int>& experts) const {
+        const ExpertLayer& el = m_.pack().experts[(size_t) il];
+        prefill::PeerShare::Layer sl;
+        sl.blob_bytes = el.blob_bytes;
+        sl.stride = staged_stride(el);
+        const size_t stride = sl.stride;
+        auto sizes = std::make_shared<std::unordered_map<const uint8_t*, size_t>>();
+        auto types = std::make_shared<std::vector<std::pair<int, int>>>();
+        const int tl = il - tier_lo_;
+        for (int e : experts) {
+            const core::ExpertTier::Source src = tier_->locate(tl, e);
+            (*sizes)[src.peer ? src.peer : src.pinned] = (size_t) el.blob_size(e);
+            types->emplace_back(el.gu_type_of(e), el.d_type_of(e));
+        }
+        sl.stage = [sizes, stride](const std::vector<std::pair<const uint8_t*, bool>>& blobs, uint8_t* stage, void* stream) {
+            for (size_t i = 0; i < blobs.size(); ++i)
+                cudaMemcpyAsync(stage + stride * i, blobs[i].first, sizes->at(blobs[i].first),
+                                blobs[i].second ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice, (cudaStream_t) stream);
+        };
+        const int n = g_.n_embd, ff = g_.n_ff_exp;
+        const float limit = g_.clamp_exp[(size_t) il];
+        sl.products = [types, stride, n, ff, limit](const prefill::PeerShare::Launch& l, void* stream) {
+            gather_f32_rows(l.x, l.tok, l.xrows, l.rows, n, stream);
+            const int32_t* bh = l.bounds_host;
+            std::vector<unsigned long long> ptr;
+            std::vector<int32_t> start;
+            std::vector<int> gt, dt;
+            for (int q = 0; q < l.n; ++q) {
+                if (bh[q + 1] <= bh[q]) continue;
+                ptr.push_back((unsigned long long) (l.stage + stride * (size_t) (l.q0 + q)));
+                start.push_back(bh[q]);
+                gt.push_back((*types)[(size_t) (l.first + q)].first);
+                dt.push_back((*types)[(size_t) (l.first + q)].second);
+            }
+            const int ng = (int) ptr.size();
+            if (ng == 0) return;
+            start.push_back(bh[l.n]);
+            const size_t vec_bytes = kernels::cpu::exl3_vec_bytes(n, ff);
+            std::vector<uint32_t> vec_off((size_t) ng), dn_off((size_t) ng);
+            std::vector<size_t> up_off((size_t) ng);
+            for (int g = 0; g < ng; ++g) {
+                const kernels::NativeExpertLayout lb = kernels::exl3_expert_layout(gt[(size_t) g], dt[(size_t) g], n, ff);
+                vec_off[(size_t) g] = (uint32_t) (lb.bytes - vec_bytes);
+                dn_off[(size_t) g] = (uint32_t) lb.down_off;
+                up_off[(size_t) g] = lb.up_off;
+            }
+            kernels::Exl3RateBucket gu_b[32], d_b[32];
+            std::vector<int32_t> gu_idx, d_idx;
+            std::vector<uint8_t> gdone((size_t) ng, 0), ddone((size_t) ng, 0);
+            int n_gu = 0, n_d = 0;
+            for (int g0 = 0; g0 < ng; ++g0) {   // ng <= launch_experts: never more than 32 buckets
+                if (!gdone[(size_t) g0]) {
+                    const int t = gt[(size_t) g0], off = (int) gu_idx.size();
+                    for (int g = g0; g < ng; ++g)
+                        if (!gdone[(size_t) g] && gt[(size_t) g] == t) { gdone[(size_t) g] = 1; gu_idx.push_back(g); }
+                    gu_b[n_gu++] = {t, off, (int) gu_idx.size() - off, up_off[(size_t) g0]};
+                }
+                if (!ddone[(size_t) g0]) {
+                    const int t = dt[(size_t) g0], off = (int) d_idx.size();
+                    for (int g = g0; g < ng; ++g)
+                        if (!ddone[(size_t) g] && dt[(size_t) g] == t) { ddone[(size_t) g] = 1; d_idx.push_back(g); }
+                    d_b[n_d++] = {t, off, (int) d_idx.size() - off, 0};
+                }
+            }
+            // [ptr(2 ng) | start(ng + 1) | ng(1) | vec(ng) | dn(ng) | gui(ng) | di(ng)], as routed_stq's Phase 1
+            const size_t off_start = 2 * (size_t) ng, off_ng = off_start + (size_t) ng + 1, off_vec = off_ng + 1;
+            const size_t off_dn = off_vec + (size_t) ng, off_gui = off_dn + (size_t) ng, off_di = off_gui + (size_t) ng;
+            std::vector<uint32_t> w(off_di + (size_t) ng);
+            std::memcpy(w.data(), ptr.data(), (size_t) ng * 8);
+            std::memcpy(w.data() + off_start, start.data(), ((size_t) ng + 1) * 4);
+            w[off_ng] = (uint32_t) ng;
+            std::memcpy(w.data() + off_vec, vec_off.data(), (size_t) ng * 4);
+            std::memcpy(w.data() + off_dn, dn_off.data(), (size_t) ng * 4);
+            std::memcpy(w.data() + off_gui, gu_idx.data(), (size_t) ng * 4);
+            std::memcpy(w.data() + off_di, d_idx.data(), (size_t) ng * 4);
+            // pageable: the call returns once the words are staged, so `w` may go
+            cudaMemcpyAsync(l.plan, w.data(), w.size() * 4, cudaMemcpyHostToDevice, (cudaStream_t) stream);
+            const uint32_t* dp = (const uint32_t*) l.plan;
+            kernels::exl3_expert_grouped_v8(n, ff, (const unsigned long long*) dp, (const int32_t*) (dp + off_start),
+                                            (const int32_t*) (dp + off_ng), l.ident, l.ident, dp + off_vec, dp + off_dn,
+                                            (const int32_t*) (dp + off_gui), gu_b, n_gu, (const int32_t*) (dp + off_di), d_b,
+                                            n_d, l.rows, l.xrows, l.scratch, l.out, stream, limit);
         };
         return sl;
     }

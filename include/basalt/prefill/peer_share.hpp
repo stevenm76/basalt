@@ -33,6 +33,11 @@ public:
         int64_t launch_rows = 1024;    ///< rows of one launch; a group with more takes several
         int stage_bufs = kMaxBufs;     ///< groups staged at once (1 to 3)
         int bufs = kMaxBufs;           ///< launches in flight (2 or 3)
+        /// Caller's products (Layer::products) on float activations: the second card reads the main card's x rows itself
+        /// (peer access; no q8_1 copy through host memory) into `xrows`, and the MMQ buffers give way to `custom_scratch`
+        /// bytes for the caller's kernels. 0: the MMQ products.
+        size_t custom_scratch = 0;
+        size_t custom_plan_bytes = 0;  ///< device bytes for the caller's per-launch tables (custom products)
     };
     /// Device bytes on the second card, and pinned host bytes, `open` takes.
     static uint64_t peer_bytes(const Dims& d);
@@ -55,6 +60,14 @@ public:
         const void* act = nullptr;                ///< the layer's activations (mapped host memory)
         int n_tokens = 0;
         float* out = nullptr;                     ///< rows x n_embd results
+        // custom products only (Dims::custom_scratch > 0):
+        int first = 0;                            ///< the launch's first expert, an index into run's `experts`
+        const int32_t* bounds_host = nullptr;     ///< host copy of `bounds`
+        const float* x = nullptr;                 ///< the main card's x [n_tokens][n_embd] (read over peer access)
+        float* xrows = nullptr;                   ///< second card: launch_rows x n_embd for the launch's gathered rows
+        const int32_t* ident = nullptr;           ///< second card: 0, 1, 2 ... launch_rows - 1
+        void* scratch = nullptr;                  ///< second card: custom_scratch bytes
+        void* plan = nullptr;                     ///< second card: custom_plan_bytes
     };
     /// One layer's formats and steps. The MMQ products read expert q of a launch's group at stage + q gu_stride (gate/up)
     /// and stage + down_off + q d_stride (down).  A layer whose up rows have their own type (`up_type` >= 0, not
@@ -69,6 +82,8 @@ public:
         std::function<void(const std::vector<std::pair<const uint8_t*, bool>>& blobs, uint8_t* stage, void* stream)> stage;
         /// The step between the MMQ products: gu [rows][2 n_ff] -> h [rows][n_ff].
         std::function<void(const float* gu, float* h, const Launch& l, void* stream)> act;
+        /// Custom products (Dims::custom_scratch > 0): one launch's rows into l.out on the second card's `stream`.
+        std::function<void(const Launch& l, void* stream)> products;
     };
     /// An expert (or a piece of one) the second card computes: its blob on the second card, or in pinned portable host
     /// memory; its row i reads row tok[i] of x (it may have none). `group`: it starts a new group, and so a new launch.
@@ -89,6 +104,8 @@ public:
     /// `stream` (main card) waits for the rows of the last `run`. The host waits only until the second card's calls are
     /// issued (a thread of its own issues them). False when one of them failed.
     bool join(void* stream, std::string& err);
+    /// Custom products are on and the second card reads the main card's memory (peer access): Layer::products may run.
+    bool custom() const;
 
 private:
     struct Impl;

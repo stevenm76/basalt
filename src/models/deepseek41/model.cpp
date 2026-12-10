@@ -16,6 +16,7 @@
 #include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/q6k_vhead.hpp"
+#include "basalt/prefill/peer_share.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "models/deepseek41/attn_batch.hpp"
@@ -309,6 +310,25 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     if (tiers_.bus_share_max > 0.0f) s.bus_share_max = tiers_.bus_share_max;   // --bus-share-max F
     s.ring_pieces = prefillp::kRingPieces;
     s.share_max_tokens = prefillp::kMaxChunk;
+    // argus/v0.7.2-stq-prompt-share: an all-EXL3/STQ card's prompt products run on the second cards too (the card that
+    // holds a layer's homes computes them and a share of its RAM experts over its own link), on float activations read
+    // over peer access, in exl3_expert_grouped_v8. BASALT_DIAG_STQ_SHARE_OFF=1: the main card alone (as before).
+    {
+        bool all_x = n > 0;
+        for (int l = lo; l < lo + n && all_x; ++l) {
+            const ExpertLayer& e = pack_.experts[(size_t) l];
+            bool x = basalt::kernels::cpu::exl3_supported(e.gu_type) || basalt::kernels::cpu::stq_pair_supported(e.gu_type);
+            for (int t : e.expert_gu_type)
+                x = x || basalt::kernels::cpu::exl3_supported(t) || basalt::kernels::cpu::stq_pair_supported(t);
+            all_x = x;
+        }
+        const char* off = std::getenv("BASALT_DIAG_STQ_SHARE_OFF");
+        if (all_x && !(off && off[0] == '1')) {
+            const int64_t rows = basalt::prefill::PeerShare::Dims{}.launch_rows;
+            s.share_custom_scratch = basalt::kernels::exl3_expert_scratch_bytes(rows, g.n_embd, g.n_ff_exp);
+            s.share_custom_plan_bytes = 4096;
+        }
+    }
     // the image encoder's cuBLAS handle takes host memory when created, so it opens before the RAM tier reads the free
     // memory, with the prompt path's buffers: the first card's tier opens them once - PromptHost::open is not
     // idempotent, a second call would overwrite its pointers and leak the first allocation - and the second card's

@@ -458,6 +458,15 @@ bool ExpertTier::open_share(size_t card, std::string& err) {
     d.max_tokens = s_.share_max_tokens;
     d.max_rows = (int64_t) s_.share_max_tokens * s_.top_k;
     d.n_expert = n_expert_;
+    if (s_.share_custom_scratch > 0) {   // the model's own products on float activations: no q8_1 copy, its own scratch
+        d.custom_scratch = (size_t) s_.share_custom_scratch;
+        d.custom_plan_bytes = (size_t) s_.share_custom_plan_bytes;
+        d.act_bytes = 0;
+    }
+    if (s_.share_launch_experts > 0) {
+        d.launch_experts = s_.share_launch_experts;
+        d.group_bytes = (size_t) s_.share_stride * (size_t) d.launch_experts;
+    }
     int main_dev = 0;
     cudaGetDevice(&main_dev);
     // the share runs on the card that holds the block's homes: start_peer hands it device pointers into that card's slots

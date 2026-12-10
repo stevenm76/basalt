@@ -67,6 +67,11 @@ struct PeerShare::Impl {
     void* hq = nullptr;
     float *gu = nullptr, *h = nullptr, *out[kMaxBufs] = {};
     int32_t *ident = nullptr, *tok_dev = nullptr, *bounds_dev = nullptr;
+    // custom products (Dims::custom_scratch > 0): gathered float rows, the caller's scratch and tables; `direct`: the
+    // second card reads the main card's memory
+    float* xrows = nullptr;
+    void *cscratch = nullptr, *cplan = nullptr;
+    bool direct = false;
     std::unique_ptr<mmq::Context> ctx;
     // pinned, portable; the activations mapped too
     void* hxq = nullptr;
@@ -146,8 +151,13 @@ struct PeerShare::Impl {
         flush_stream(s_stage);
     }
 
-    // The MMQ products of one launch, its rows gathered out of the layer's q8_1 activations.
+    // The MMQ products of one launch, its rows gathered out of the layer's q8_1 activations (or the caller's products).
     void products(const Layer& L, const Launch& l, int b, cudaStream_t ps) {
+        if (d.custom_scratch > 0) {
+            cudaStreamWaitEvent(ps, ev_out[b], 0);   // the last rows out of this buffer have left
+            L.products(l, ps);
+            return;
+        }
         mmq::gather_q8(l.act, l.n_tokens, l.tok, xq[b], l.rows, d.n_embd, ps);
         mmq::Product p;
         p.w = l.stage + L.gu_stride * (size_t) l.q0;
@@ -244,16 +254,23 @@ PeerShare::~PeerShare() = default;
 template <class Peer, class Host>
 static void layout(const PeerShare::Dims& d, Peer&& peer, Host&& host) {
     const int64_t R = d.launch_rows, G = max_launches(d);
-    host(d.act_bytes);                                               // hxq
+    const bool custom = d.custom_scratch > 0;
+    if (!custom) host(d.act_bytes);                                  // hxq
     for (int b = 0; b < d.stage_bufs; ++b) peer(d.group_bytes);     // stage
     for (int b = 0; b < d.bufs; ++b) {
-        peer(mmq::q8_bytes(R, d.n_embd));                            // xq
+        if (!custom) peer(mmq::q8_bytes(R, d.n_embd));               // xq
         peer((size_t) R * (size_t) d.n_embd * 4);                    // out
         host((size_t) R * (size_t) d.n_embd * 4);                    // hrows
     }
-    peer((size_t) R * (size_t) d.n_ff * 2 * 4);                      // gu
-    peer((size_t) R * (size_t) d.n_ff * 4);                          // h
-    peer(mmq::q8_bytes(R, d.n_ff));                                  // hq
+    if (custom) {
+        peer((size_t) R * (size_t) d.n_embd * 4);                    // xrows
+        peer(d.custom_scratch);                                      // cscratch
+        peer(std::max<size_t>(d.custom_plan_bytes, 256));            // cplan
+    } else {
+        peer((size_t) R * (size_t) d.n_ff * 2 * 4);                  // gu
+        peer((size_t) R * (size_t) d.n_ff * 4);                      // h
+        peer(mmq::q8_bytes(R, d.n_ff));                              // hq
+    }
     peer((size_t) R * 4);                                            // ident
     peer((size_t) d.max_rows * 4);                                   // tok
     peer((size_t) G * (size_t) (d.launch_experts + 1) * 4);          // bounds
@@ -302,19 +319,34 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         if (ok) {
             size_t i = 0;
             for (int b = 0; b < d.stage_bufs; ++b) m->stage[b] = (uint8_t*) pv[i++];
+            const bool custom = d.custom_scratch > 0;
             for (int b = 0; b < d.bufs; ++b) {
-                m->xq[b] = pv[i++];
+                if (!custom) m->xq[b] = pv[i++];
                 m->out[b] = (float*) pv[i++];
             }
-            m->gu = (float*) pv[i++];
-            m->h = (float*) pv[i++];
-            m->hq = pv[i++];
+            if (custom) {
+                m->xrows = (float*) pv[i++];
+                m->cscratch = pv[i++];
+                m->cplan = pv[i++];
+            } else {
+                m->gu = (float*) pv[i++];
+                m->h = (float*) pv[i++];
+                m->hq = pv[i++];
+            }
             m->ident = (int32_t*) pv[i++];
             m->tok_dev = (int32_t*) pv[i++];
             m->bounds_dev = (int32_t*) pv[i++];
-            m->ctx = std::make_unique<mmq::Context>();
+            if (!custom) m->ctx = std::make_unique<mmq::Context>();
             mmq::iota(m->ident, d.launch_rows, m->s_prod);
             ok = cudaStreamSynchronize(m->s_prod) == cudaSuccess;
+            if (ok && custom) {   // the second card reads the main card's activations itself
+                int can = 0;
+                if (cudaDeviceCanAccessPeer(&can, peer_device, main_device) == cudaSuccess && can) {
+                    const cudaError_t pe = cudaDeviceEnablePeerAccess(main_device, 0);
+                    m->direct = pe == cudaSuccess || pe == cudaErrorPeerAccessAlreadyEnabled;
+                }
+                (void) cudaGetLastError();
+            }
         }
     }
     {
@@ -328,7 +360,7 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
              cudaEventCreateWithFlags(&m->ev_xq, cudaEventDisableTiming) == cudaSuccess &&
              cudaEventCreateWithFlags(&m->ev_end, cudaEventDisableTiming) == cudaSuccess;
         for (int b = 0; ok && b < kMaxBufs; ++b) ok = cudaEventCreateWithFlags(&m->ev_rows[b], cudaEventDisableTiming) == cudaSuccess;
-        ok = ok && cudaMalloc(&m->dxq, mmq::q8_bytes(kQuantRows, d.n_embd)) == cudaSuccess;
+        if (d.custom_scratch == 0) ok = ok && cudaMalloc(&m->dxq, mmq::q8_bytes(kQuantRows, d.n_embd)) == cudaSuccess;
         layout(d, [](size_t) {}, [&](size_t b) {
             void* p = nullptr;
             if (ok && cudaHostAlloc(&p, b, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess)
@@ -337,7 +369,7 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         });
         if (ok) {
             size_t i = 0;
-            m->hxq = hv[i++];
+            if (d.custom_scratch == 0) m->hxq = hv[i++];
             for (int b = 0; b < d.bufs; ++b) m->hrows[b] = (float*) hv[i++];
             for (int s = 0; s < 2; ++s) {
                 m->tok_h[s] = (int32_t*) hv[i++];
@@ -384,6 +416,12 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
     if ((!L.stage && (L.blob_bytes > L.stride || L.stride * (size_t) d.launch_experts > d.group_bytes)) ||
         n_tokens > d.max_tokens) {
         err = "peer share: a layer does not fit the share's buffers";
+        return false;
+    }
+    const bool custom = d.custom_scratch > 0;
+    if (custom != (bool) L.products || (custom && !m.direct)) {
+        err = custom ? "peer share: custom products need Layer::products and peer access to the main card"
+                     : "peer share: Layer::products needs a share opened for custom products";
         return false;
     }
     for (size_t i = 0; i < m.prepared_blobs.size() && prepared > 0; ++i)
@@ -450,7 +488,14 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
         }
         groups.push_back(std::move(g));
     }
-    if (r > 0) {   // the layer's activations into mapped host memory, once the second card has read the last layer's
+    if (r > 0 && custom) {   // the second card reads x on the main card itself, once it is there
+        const core::OnDevice od(m.main);
+        const cudaError_t e = cudaEventRecord(m.ev_xq, (cudaStream_t) main_stream);
+        if (e != cudaSuccess) {
+            err = std::string("peer share: ") + cudaGetErrorString(e);
+            return false;
+        }
+    } else if (r > 0) {   // the layer's activations into mapped host memory, once the second card has read the last layer's
         const core::OnDevice od(m.main);
         cudaError_t me = cudaSuccess;
         auto take = [&](cudaError_t e) { if (e != cudaSuccess && me == cudaSuccess) me = e; };
@@ -485,7 +530,7 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
             for (size_t i = groups[gi].i0; i < groups[gi].i1; ++i) blobs[gi].emplace_back(experts[i].blob, experts[i].on_peer);
     }
     Impl* w = &m;
-    m.post([w, L, n_tokens, dst, r, nb, tok, bounds, prepared, groups = std::move(groups), nums = std::move(nums),
+    m.post([w, L, x, n_tokens, dst, r, nb, tok, bounds, prepared, groups = std::move(groups), nums = std::move(nums),
             blobs = std::move(blobs)] {
         Impl& m = *w;
         const Dims& d = m.d;
@@ -515,6 +560,13 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
                 lv.act = m.hxq;
                 lv.n_tokens = n_tokens;
                 lv.out = m.out[b];
+                lv.first = (int) (g.i0 + (size_t) l.q0);
+                lv.bounds_host = bounds + l.b0;
+                lv.x = x;
+                lv.xrows = m.xrows;
+                lv.ident = m.ident;
+                lv.scratch = m.cscratch;
+                lv.plan = m.cplan;
                 m.products(L, lv, b, ps);
                 m.note_err(cudaGetLastError());
                 m.note_err(cudaEventRecord(m.ev_done[b], ps));
@@ -555,6 +607,8 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
     });
     return true;
 }
+
+bool PeerShare::custom() const { return m_ && m_->d.custom_scratch > 0 && m_->direct; }
 
 bool PeerShare::join(void* stream, std::string& err) {
     m_->drain();

@@ -131,6 +131,11 @@ struct ExpertTierSpec {
     int ring_pieces = 0;
     uint64_t share_stride = 0;   ///< bytes between experts in a second card's prompt staging (the largest layer's)
     int share_max_tokens = 0;    ///< most tokens of a prompt chunk
+    /// argus/v0.7.2-stq-prompt-share: the model's own prompt products on the second cards (prefill::PeerShare custom
+    /// products, float activations read over peer access): their scratch and table bytes. 0: the MMQ products.
+    uint64_t share_custom_scratch = 0;
+    uint64_t share_custom_plan_bytes = 0;
+    int share_launch_experts = 0;   ///< experts staged together in a prompt share launch (0: PeerShare's default)
     /// --route-tail-skip R and --route-prior LAMBDA (basalt/model/route_flags.hpp; 0 = off): the tier keeps the device
     /// table of the experts the GPUs hold that the model's decode windows route with (ExpertTier::publish_held).
     int route_tail_skip = 0;
