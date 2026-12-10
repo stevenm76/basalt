@@ -8,6 +8,7 @@
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/model_file.hpp"
+#include "basalt/core/tier_policy.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/flags.hpp"
 #include "basalt/model/route_flags.hpp"
@@ -90,6 +91,12 @@ public:
         else if (a == "--kv") o.kv = args.next("--kv");
         else if (a == "--ple-io") o.ple_io = args.next("--ple-io");
         else if (a == "--draft-experts") o.draft_experts = std::atoi(args.next("--draft-experts"));
+        else if (a == "--fetch-scratch") {
+            const std::string v = args.next("--fetch-scratch");
+            o.fetch_scratch = v == "off" ? 0 : v == "auto" ? -1 : std::atoi(v.c_str());
+            if (v != "off" && v != "auto" && (v.empty() || v.find_first_not_of("0123456789") != std::string::npos)) o.fetch_scratch = -2;
+        }
+        else if (a == "--bus-share-max") o.bus_share_max = (float) std::atof(args.next("--bus-share-max"));
         else if (a == "--diag-drafter-gpu") o.drafter_device = std::atoi(args.next("--diag-drafter-gpu"));
         else if (a == "--diag-teacher") o.diag_teacher = true;
         else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
@@ -112,6 +119,15 @@ public:
         }
         if (!o.kv_pool) {
             basalt::log::error("basalt deepseek41", "--kv-pool off: DeepSeek's caches always back from each card's KV pool");
+            return 2;
+        }
+        if (o.fetch_scratch < -1 || o.fetch_scratch > 64) {
+            basalt::log::error("basalt deepseek41", "--fetch-scratch: auto (the default), off, or 1 to 64 expert blobs per bank");
+            return 2;
+        }
+        if (o.bus_share_max != 0.0f && !(o.bus_share_max >= core::policy::kBusShareMin && o.bus_share_max <= 1.0f)) {
+            basalt::log::error("basalt deepseek41", "--bus-share-max %g: %.2f to 1", (double) o.bus_share_max,
+                               (double) core::policy::kBusShareMin);
             return 2;
         }
         if (o.draft_experts < 0 || o.draft_experts > 128 || o.draft_experts % 32 != 0) {

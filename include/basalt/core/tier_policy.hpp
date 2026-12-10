@@ -274,8 +274,8 @@ inline int bus_regime(int n_tokens) { return n_tokens <= kBusSmallMaxTokens ? 0 
 /// would go to the bus, keeping at least 1 probe fetch whenever `pinned > 0` and `m >= 2` so small-K single-token
 /// windows (e.g. K=6 at kBusShareMin=0.15) still observe fetch_ev_ and can recover from the floor; the CPU keeps every
 /// file-backed miss and the bus never takes more than `pinned`. At share == kBusShareInit this is exactly bus_count.
-inline int adaptive_bus_count(int pinned, int file, float share) {
-    const float s = std::clamp(share, kBusShareMin, kBusShareMax);
+inline int adaptive_bus_count(int pinned, int file, float share, float max_share = kBusShareMax) {
+    const float s = std::clamp(share, kBusShareMin, std::max(kBusShareMin, max_share));
     const int m = pinned + file;
     int want_bus = (int) ((float) m * s);
     if (want_bus == 0 && pinned > 0 && m >= 2) want_bus = 1;
@@ -285,10 +285,11 @@ inline int adaptive_bus_count(int pinned, int file, float share) {
 }
 
 /// One fetch observation (the CPU share joined, the bus not awaited): the share shrinks when the bus was still busy,
-/// grows when it was idle, and always stays in [kBusShareMin, kBusShareMax].
-inline float update_bus_share(float share, bool bus_busy) {
+/// grows when it was idle, and always stays in [kBusShareMin, max_share] (kBusShareMax unless --bus-share-max sets it).
+inline float update_bus_share(float share, bool bus_busy, float max_share = kBusShareMax) {
+    const float hi = std::max(kBusShareMin, max_share);
     const float next = share + (bus_busy ? -kBusShareStep : kBusShareStep);
-    return next < kBusShareMin ? kBusShareMin : next > kBusShareMax ? kBusShareMax : next;
+    return next < kBusShareMin ? kBusShareMin : next > hi ? hi : next;
 }
 
 /// The second card's share is queued before its plan, so its grouped kernels run this many groups side by side and stride

@@ -115,6 +115,8 @@ struct LoadRequest {
     int drafter_device = -1;          ///< diagnostic: the CUDA device it runs on (-1: the main card)
     std::string profile_dir;          ///< the engine's data/profiles, where a model finds the files its name keys
     int draft_experts = 32;           ///< the drafter's routed experts each stage keeps (0: all)
+    int fetch_scratch = -1;           ///< --fetch-scratch: blobs per bank of the PCIe fetch scratch (0: off, -1: the model's)
+    float bus_share_max = 0.0f;       ///< --bus-share-max: the most of a window's misses the bus takes (0: the default)
     bool diag_tier_frozen = false;    ///< diagnostic: the VRAM tier keeps what it holds, no bus copy and no promotion
     std::string kv;                   ///< --kv: the KV storage as the model names it, checked by its flags (empty: default)
     std::string ple_io = "direct";    ///< --ple-io: n-gram table read mode ("direct" or "ram")
