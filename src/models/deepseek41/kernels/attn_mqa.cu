@@ -21,6 +21,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
+#include <cstdio>
 #include <cstdlib>
 #include "basalt/models/deepseek41/attn.hpp"
 #include "basalt/models/deepseek41/attn_index.hpp"
@@ -683,7 +684,12 @@ void sparse_mqa(const MqaArgs& a, float* workspace, void* stream) {
     // window and compressed chunks share one launch
     const LatentType w = a.win_type,
                      c = sparse ? a.comp_type : w == LatentType::Fp8 ? LatentType::Fp4 : w == LatentType::F16 ? LatentType::F16 : LatentType::F32;
-    static const bool legacy = [] { const char* e = std::getenv("BASALT_DIAG_MQA_LEGACY"); return e && *e == '1'; }();
+    static const bool legacy = [] {
+        const char* e = std::getenv("BASALT_DIAG_MQA_LEGACY");
+        const bool on = e && *e == '1';
+        if (on) std::fprintf(stderr, "basalt: diag BASALT_DIAG_MQA_LEGACY=1: the 0.7.1 kernel path is on\n");
+        return on;
+    }();
     if (w == LatentType::Fp8 && c == LatentType::Fp4 && legacy) {
         launch_partial<RowFp8, RowFp4>(a, nw, n_chunks, o_part, ml, s);
     } else if (w == LatentType::Fp8 && c == LatentType::Fp4) {
@@ -723,7 +729,12 @@ void sparse_mqa_batch(const MqaBatchArgs& a, int ws_cap, float* workspace, void*
         const int tr = std::min(ws_cap, a.n_rows - r0);
         float* o_part = workspace;
         float* ml = workspace + (size_t) tr * kAttnHeads * n_chunks * kAttnHeadDim;
-        static const bool legacy = [] { const char* e = std::getenv("BASALT_DIAG_MQA_LEGACY"); return e && *e == '1'; }();
+        static const bool legacy = [] {
+        const char* e = std::getenv("BASALT_DIAG_MQA_LEGACY");
+        const bool on = e && *e == '1';
+        if (on) std::fprintf(stderr, "basalt: diag BASALT_DIAG_MQA_LEGACY=1: the 0.7.1 kernel path is on\n");
+        return on;
+    }();
         if (w == LatentType::Fp8 && c == LatentType::Fp4 && legacy) {
             launch_partial_batch<RowFp8, RowFp4>(a, r0, tr, nw, n_chunks, o_part, ml, s);
         } else if (w == LatentType::Fp8 && c == LatentType::Fp4) {
