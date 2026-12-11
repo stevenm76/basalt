@@ -121,6 +121,12 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     };
     int copies = copies_in(free_b);
     int main_homes = main_homes_in(free_b);
+    // argus fork: the numbers the main card's slot count comes from, printed before any refusal can hide them
+    basalt::log::info(s_.area.c_str(), "tier sizing: card free %llu MiB of %llu; one slot in every layer %llu MiB; reserve copies %llu"
+                      " MiB, homes %llu MiB; floor %llu MiB -> copies %d, main homes %d per layer (a token picks %d)",
+                      (unsigned long long) (free_b >> 20), (unsigned long long) (total_b >> 20), (unsigned long long) (one_each >> 20),
+                      (unsigned long long) (reserve.copies >> 20), (unsigned long long) (reserve.homes >> 20),
+                      (unsigned long long) (vram_floor >> 20), copies, main_homes, s_.top_k);
     start_floor_ = free_floor_ = vram_floor;
     if (s_.expert_cache > 0) {
         cap_per_layer_ = s_.expert_cache / n_layers_;
