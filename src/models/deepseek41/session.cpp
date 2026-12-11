@@ -1322,6 +1322,9 @@ private:
             err = "deepseek41: " + fit.error;
             return false;
         }
+        basalt::log::info("basalt deepseek41", "diag chunk-fit: tokens %d plan_t %d beside %d free %llu MiB margin %llu MiB floor %llu MiB fit.chunk %d",
+                          tokens, plan_t, (int) beside, (unsigned long long) (free_b >> 20), (unsigned long long) (margin >> 20),
+                          (unsigned long long) (floor_b >> 20), fit.chunk);
         for (int cap = fit.chunk; cap >= prefillp::kMinChunk; cap /= 2) {
             std::string e;
             LayerOps* ops_a[2] = {op_[0].get(), op_[1].get()};
@@ -1333,6 +1336,14 @@ private:
                 uint64_t f = 0;
                 std::string w;
                 fits = core::device_memory(m_.card_device(c), f, total_b, w) && f >= after;
+            }
+            {
+                uint64_t f0 = 0, t0 = 0; std::string w0; core::device_memory(m_.card_device(0), f0, t0, w0);
+                basalt::log::info("basalt deepseek41", "diag chunk-fit: cap %d made %d needs %llu MiB (chunk %llu ws %llu) free now %llu MiB -> %s",
+                                  cap, (int) (prefill_ != nullptr), (unsigned long long) (after >> 20),
+                                  (unsigned long long) (prefillp::chunk_bytes(d, cap, plan_t) >> 20),
+                                  (unsigned long long) (prefillp::workspace_bytes(d, cap) >> 20), (unsigned long long) (f0 >> 20),
+                                  fits ? "fits" : "no");
             }
             if (fits) {
                 cudaGetLastError();   // a larger size that did not fit left its error behind
