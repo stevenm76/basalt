@@ -556,6 +556,9 @@ public:
     }
 
     model::Result prefill_chunk(const model::PrefillRequest& r) override {
+        basalt::log::info("basalt deepseek41", "diag entry: pos %lld n %d total %d more %d between %d rows_after %lld prefill_open %d short %d reopen_plan %d in_prompt %d",
+                          (long long) r.pos, r.n_tokens, r.total_tokens, (int) r.more, (int) r.between, (long long) r.rows_after,
+                          (int) (prefill_ != nullptr), (int) short_prompt_, reopen_plan_, (int) in_prompt_);
         if (!prefillp::may_resume(r.pos, (int64_t) hist_.size(), whole_from_)) return {model::Status::Error, kSkippedRows};
         sync_rewind(r.pos);
         settle_tier();
@@ -1435,6 +1438,7 @@ private:
     }
     // A short read's workspaces stay for the next one: the tier planned for them.
     void close_prompt_path(bool reset_prompt = true) {
+        basalt::log::info("basalt deepseek41", "diag close_prompt_path reset %d prefill_open %d short %d", (int) reset_prompt, (int) (prefill_ != nullptr), (int) short_prompt_);
         if (reset_prompt) in_prompt_ = false;
         std::string e;
         core::ExpertTier* t = ops_->expert_tier(e);
