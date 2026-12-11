@@ -20,6 +20,10 @@ struct ExpertTierSpec;
 
 namespace basalt::models::glm5next {
 
+/// Peer cards beside the main one (`--gpu-mode peer`). The tier deals each a block of layers' expert homes, the same
+/// core::ExpertTier deal DeepSeek-V4.1-Flash runs on four (argus fork: upstream measured one).
+constexpr int kMaxSecondCards = 4;
+
 /// Tokens one expert block covers: the routed experts of a window are looked up, fetched, computed and summed this
 /// many tokens at a time, which is the tier's own window (core::ExpertTier::kMaxWindow) and keeps the pinned rows the
 /// CPU pool writes (kExpertRows x n_used x n_embd floats) small whatever the prompt chunk's width.
