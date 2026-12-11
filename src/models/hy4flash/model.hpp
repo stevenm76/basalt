@@ -39,7 +39,7 @@ struct DevTensor {
 };
 
 /// The most second cards whose expert tiers a start uses (gpu-mode peer takes no more cards than the main card and these).
-constexpr int kMaxSecondCards = 3;
+constexpr int kMaxSecondCards = 4;
 constexpr int kMaxWindow = 8;   // rows of a session's own decode window, and of a product's tile
 constexpr int kBatchRows = 64;  // the widest batch window: the slots' windows side by side, one slot's at least a row
 /// Rows of the batch windows of `sessions` sessions (model::batch_window_rows).
