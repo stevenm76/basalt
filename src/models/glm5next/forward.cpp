@@ -1443,6 +1443,9 @@ bool GlmForward::mlp(int layer, const float* normed, int T, std::string& err) {
     core::PeerExperts* peer = tier->peer_for(tlayer);
     kernels::NativeExpertLayout playout = L;   // the peer's grouped kernels take the SwiGLU clamp inside the layout
     playout.swiglu_limit = clamp_exp;
+    // argus fork: an EXL3/STQ layer's peer share runs exl3_expert_grouped_v8 (PeerExperts::launch_v8), planned once the
+    // block's routing is known, in place of the native arm/raise share (the same path as deepseek41's, 148fcaa03)
+    const bool peer_v8 = peer && is_exl3_type(L.gu_type);
     PeerArm armed;
     // The window in blocks of the tier's size. Everything a block needs is decided by one lookup of its distinct
     // picks, so the pool, the card's link and the card itself all start on this block's experts at once.
@@ -1453,7 +1456,11 @@ bool GlmForward::mlp(int layer, const float* normed, int T, std::string& err) {
         // pool reads from the pageable copy, so they are copied to the pinned block the peer's card maps.
         if (peer) {
             std::memcpy(model_.host_act(), h_x_ + (size_t) t0 * E, (size_t) nt * E * sizeof(float));
-            if (!peer->arm(playout, model_.host_act(), nt, K, core::policy::peer_groups(nt), err)) return false;
+            if (peer_v8) {
+                if (!peer->begin_v8(err)) return false;
+            } else if (!peer->arm(playout, model_.host_act(), nt, K, core::policy::peer_groups(nt), err)) {
+                return false;
+            }
             armed.peer = peer;
         }
         // what this layer's head left the bus of the promotions queued before it
@@ -1494,7 +1501,15 @@ bool GlmForward::mlp(int layer, const float* normed, int T, std::string& err) {
                 const int i = uidx[r];
                 kind[r] = !lk.peer[i] ? 0 : lk.fetched[i] ? 3 : 2;
             }
-            if (!peer->raise(tlayer, h_ids_ + (size_t) t0 * K, kind, err)) return false;
+            if (peer_v8) {
+                const int gt = L.gu_type, dt = L.d_type;
+                const auto type_of = [gt, dt](int32_t, int& g, int& d) { g = gt; d = dt; };
+                if (!peer->launch_v8(tlayer, model_.host_act(), h_ids_ + (size_t) t0 * K, nt, K, kind, type_of, clamp_exp,
+                                     err))
+                    return false;
+            } else if (!peer->raise(tlayer, h_ids_ + (size_t) t0 * K, kind, err)) {
+                return false;
+            }
         }
         bool cpu = false, reading = false;
         for (int i = 0; i < nu; ++i) {

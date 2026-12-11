@@ -437,6 +437,8 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
 
 // Second card `card` (1 = the first): its plain slots, then its prompt share's buffers, before the slots are sized.
 bool ExpertTier::peer_card(size_t card, int device, std::string& err) {
+    // argus/v0.7.2-stq-peer: EXL3/STQ experts run on a second card through PeerExperts::launch_v8 (deepseek41 only, the
+    // one model whose decode calls it); every other model keeps the refusal
     auto is_exl3_or_stq = [](int t) {
         return kernels::cpu::exl3_supported(t) || kernels::cpu::stq_pair_supported(t);
     };
@@ -448,7 +450,7 @@ bool ExpertTier::peer_card(size_t card, int device, std::string& err) {
         if (!unsupported)
             for (int t : el.expert_d_type)
                 if (is_exl3_or_stq(t)) { unsupported = true; break; }
-        if (unsupported) {
+        if (unsupported && !s_.peer_v8) {
             err = s_.name + ": peer experts: EXL3/STQ experts are not supported (use single GPU or --gpu-mode split)";
             return false;
         }

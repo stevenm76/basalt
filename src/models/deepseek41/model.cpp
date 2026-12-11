@@ -216,6 +216,7 @@ core::ExpertTierSpec DsModel::tier_spec(int card) const {
     core::ExpertTierSpec s;
     s.area = "basalt deepseek41";
     s.name = "deepseek41";
+    s.peer_v8 = true;   // argus/v0.7.2-stq-peer: ops_kernels' decode runs EXL3/STQ second-card shares (PeerExperts::launch_v8)
     s.n_layers = n;
     s.n_expert = g.n_expert;
     s.top_k = g.n_used;

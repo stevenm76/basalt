@@ -329,6 +329,7 @@ core::ExpertTierSpec GlmModel::tier_spec() const {
     core::ExpertTierSpec s;
     s.area = "basalt glm5next";
     s.name = "glm5next";
+    s.peer_v8 = true;   // argus fork: forward.cpp runs EXL3/STQ peer shares through PeerExperts::launch_v8
     s.n_layers = g.n_model_layers();   // the drafter's block is not a model layer, and its experts are a separate tier
     s.n_expert = g.n_expert;
     s.top_k = g.n_used;

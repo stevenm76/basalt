@@ -987,14 +987,19 @@ public:
         cudaStream_t st = (cudaStream_t) stream;
         // Submit pending copies before arming the next share.
         core::PeerExperts* peer = tier_->peer_for(tl);   // the card that holds this layer's second-card homes
-        if (per_expert && peer) {
-            err = "deepseek41: v8 per-expert layers require --gpu-mode split or single GPU";
+        // argus/v0.7.2-stq-peer: an EXL3/STQ layer's second-card share runs exl3_expert_grouped_v8 (PeerExperts::launch_v8),
+        // planned once the routing is known; a per-expert layer of GGUF types still has no second-card kernels
+        const bool peer_v8 = peer && layer_is_exl3(el);
+        if (per_expert && peer && !peer_v8) {
+            err = "deepseek41: v8 per-expert GGUF layers require --gpu-mode split or single GPU";
             return false;
         }
         PeerArm armed;
         if (peer && !peer->prepare_for_copy_pump(err)) return false;
         tier_->pump(tl, 0);   // retire finished promotions before lookup; new copies start behind the layer's sum
-        if (peer) {
+        if (peer_v8) {
+            if (!peer->begin_v8(err)) return false;
+        } else if (peer) {
             kernels::NativeExpertLayout limited = L;
             limited.swiglu_limit = g_.clamp_exp[(size_t) il];
             if (!peer->arm(limited, h_x_, T, K, core::policy::peer_groups(T), err)) return false;
@@ -1034,7 +1039,10 @@ public:
         if (peer) {
             int32_t kind[kLookupK] = {};
             for (int r = 0; r < T * K; ++r) kind[r] = !lk.peer[uidx[r]] ? 0 : lk.fetched[uidx[r]] ? 3 : 2;
-            if (!peer->raise(tl, h_ids_, kind, err)) return false;
+            if (peer_v8) {
+                const auto type_of = [&el](int32_t e, int& g, int& d) { g = el.gu_type_of(e); d = el.d_type_of(e); };
+                if (!peer->launch_v8(tl, h_x_, h_ids_, T, K, kind, type_of, g_.clamp_exp[(size_t) il], err)) return false;
+            } else if (!peer->raise(tl, h_ids_, kind, err)) return false;
         }
         // then the CPU's share: it takes longest, and the pool's workers run it while the main card's share launches;
         // the experts still being read from the file follow it
@@ -1303,14 +1311,19 @@ public:
         cudaStream_t st = (cudaStream_t) stream;
         // Submit pending copies before arming the next share.
         core::PeerExperts* peer = tier_->peer_for(tl);   // the card that holds this layer's second-card homes
-        if (per_expert && peer) {
-            err = "deepseek41: v8 per-expert layers require --gpu-mode split or single GPU";
+        // argus/v0.7.2-stq-peer: an EXL3/STQ layer's second-card share runs exl3_expert_grouped_v8 (PeerExperts::launch_v8),
+        // planned once the routing is known; a per-expert layer of GGUF types still has no second-card kernels
+        const bool peer_v8 = peer && layer_is_exl3(el);
+        if (per_expert && peer && !peer_v8) {
+            err = "deepseek41: v8 per-expert GGUF layers require --gpu-mode split or single GPU";
             return false;
         }
         PeerArm armed;
         if (peer && !peer->prepare_for_copy_pump(err)) return false;
         tier_->pump(tl, 0);
-        if (peer) {
+        if (peer_v8) {
+            if (!peer->begin_v8(err)) return false;
+        } else if (peer) {
             kernels::NativeExpertLayout limited = L;
             limited.swiglu_limit = g_.clamp_exp[(size_t) il];
             if (!peer->arm(limited, h_x_, 1, K, core::policy::peer_groups(1), err)) return false;
@@ -1326,7 +1339,10 @@ public:
         if (peer) {
             int32_t kind[kLookupK] = {};
             for (int k = 0; k < K; ++k) kind[k] = !lk.peer[k] ? 0 : lk.fetched[k] ? 3 : 2;
-            if (!peer->raise(tl, lk.experts, kind, err)) return false;
+            if (peer_v8) {
+                const auto type_of = [&el](int32_t e, int& g, int& d) { g = el.gu_type_of(e); d = el.d_type_of(e); };
+                if (!peer->launch_v8(tl, h_x_, lk.experts, 1, K, kind, type_of, g_.clamp_exp[(size_t) il], err)) return false;
+            } else if (!peer->raise(tl, lk.experts, kind, err)) return false;
         }
         // then the CPU's share: it takes longest, and the pool's workers run it while the main card's share launches;
         // the experts still being read from the file follow it

@@ -108,6 +108,15 @@ public:
     /// Queues the entries the last `raise` planned in scratch slots behind their copies and the share: the grouped kernels
     /// over the share's activations, the scatter into open_plain's rows.  `finish` waits for them too.
     bool run_fetched(std::string& err);
+    /// argus/v0.7.2-stq-peer: a share of EXL3/STQ experts (one rate per expert, `experts.layout` v8). Its per-rate launches
+    /// are sized from the plan on the host, so it is not armed ahead of its routing: `begin_v8` takes the place of `arm`
+    /// (waits for the last share, frees the scratch slots for this window's fetches), and `launch_v8` plans the entries
+    /// with kind 2 (held here) and kind 3 (fetched into a scratch slot), copies `x` (n_tok rows, pinned host) to the card,
+    /// queues exl3_expert_grouped_v8 behind any fetch, and scatters the rows into open_plain's rows. `finish` waits for it.
+    /// `type_of(e, gu, d)` gives expert e's gate/up and down types.
+    bool begin_v8(std::string& err);
+    bool launch_v8(int64_t layer, const float* x, const int32_t* ids, int64_t n_tok, int64_t k, const int32_t* kind,
+                   const std::function<void(int32_t, int&, int&)>& type_of, float swiglu_limit, std::string& err);
     /// A slot's bytes for an expert of `layer`.
     static uint64_t slot_bytes(int64_t layer);
     void close();
@@ -256,6 +265,9 @@ private:
     int64_t launched_rows_ = 0;
     bool launched_direct_ = false;
     int64_t n_embd_ = 0;                              ///< activation width of the launched shares
+    int64_t n_ff_ = 0;                                ///< expert width (open_plain), for the v8 share's layouts
+    uint32_t* h_v8_ = nullptr; void* d_v8_ = nullptr; // the v8 share's packed plan words (pinned / on the card)
+    void* d_v8_scratch_ = nullptr;                    ///< exl3_expert_grouped_v8's scratch for g_cap entries
     float* rows_map_ = nullptr;                       ///< open_plain's rows as this card addresses them
     void* meta_map_ = nullptr;                        ///< open_plain: the plan staging as this card addresses it
     const float* x_host_ = nullptr;                   ///< open_plain: the last activations armed, and as this card
